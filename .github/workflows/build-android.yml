@@ -1,0 +1,59 @@
+
+name: Build Velocity Rush APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract Unity project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f Assets/Editor/VelocityCIBuild.cs ] || [ ! -f Packages/manifest.json ] || [ ! -f ProjectSettings/ProjectVersion.txt ]; then
+            unzip -o VelocityRush_Alpha_0.2_GitHub_Android.zip 'Assets/*' 'Packages/*' 'ProjectSettings/*'
+          fi
+          test -f Assets/Editor/VelocityCIBuild.cs
+          test -f Packages/manifest.json
+          test -f ProjectSettings/ProjectVersion.txt
+          cat ProjectSettings/ProjectVersion.txt
+
+      - name: Build Android APK
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          projectPath: .
+          unityVersion: 6000.0.38f1
+          targetPlatform: Android
+          buildMethod: VelocityRush.Editor.VelocityCIBuild.Android
+          androidExportType: androidPackage
+          buildsPath: build
+          versioning: None
+          allowDirtyBuild: true
+
+      - name: Verify APK
+        run: |
+          test -s build/Android/VelocityRush-mobile-alpha.apk
+          unzip -tq build/Android/VelocityRush-mobile-alpha.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VelocityRush-Android-APK
+          path: build/Android/VelocityRush-mobile-alpha.apk
+          if-no-files-found: error
+          retention-days: 14
