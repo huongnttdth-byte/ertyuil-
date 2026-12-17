@@ -1,0 +1,34 @@
+using System;
+using System.IO;
+using System.Reflection;
+using UnityEditor;
+using UnityEditor.Build.Reporting;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+namespace VelocityRush.Editor {
+    [InitializeOnLoad] public static class VelocitySetup {
+        static readonly string[] Scenes={"Boot","MainMenu","Garage","Race_NeonCity","Practice"};
+        static VelocitySetup(){EditorApplication.delayCall+=FirstImport;}
+        static void FirstImport(){if(Application.isBatchMode||EditorApplication.isPlayingOrWillChangePlaymode||SessionState.GetBool("VRSetup",false))return;SessionState.SetBool("VRSetup",true);try{Prepare();}catch(Exception e){Debug.LogWarning("Velocity Rush setup: "+e.Message+". Use Velocity Rush > Prepare Project and see README.");}}
+        [MenuItem("Velocity Rush/Prepare Project")]
+        public static void Prepare(){Directory.CreateDirectory("Assets/Settings");Directory.CreateDirectory("Assets/Resources/Data");AssetDatabase.Refresh();
+            EditorBuildSettings.scenes=Array.ConvertAll(Scenes,s=>new EditorBuildSettingsScene("Assets/Scenes/"+s+".unity",true));
+            PlayerSettings.companyName="Velocity Rush Studio";PlayerSettings.productName="Velocity Rush Street Legends";PlayerSettings.bundleVersion="0.2.0";PlayerSettings.defaultInterfaceOrientation=UIOrientation.LandscapeLeft;PlayerSettings.SetApplicationIdentifier(UnityEditor.Build.NamedBuildTarget.Android,"com.velocityrush.streetlegends");PlayerSettings.SetApplicationIdentifier(UnityEditor.Build.NamedBuildTarget.iOS,"com.velocityrush.streetlegends");
+            // Both input backends allow the initial project to work even before Editor restarts.
+            var settings=AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/ProjectSettings.asset");if(settings.Length>0){var so=new SerializedObject(settings[0]);var input=so.FindProperty("activeInputHandler");if(input!=null&&input.intValue!=2){input.intValue=2;so.ApplyModifiedPropertiesWithoutUndo();Debug.Log("Velocity Rush: restart Editor if Input System requests it.");}}
+            CreateTemplate("Builtin_Lit","Standard");CreateTemplate("URP_Lit","Universal Render Pipeline/Lit");
+            if(GraphicsSettings.defaultRenderPipeline==null){try{var pipeline=AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>("Assets/Settings/VelocityURP.asset");if(pipeline==null){var renderer=AssetDatabase.LoadAssetAtPath<UniversalRendererData>("Assets/Settings/VelocityRenderer.asset");if(renderer==null){renderer=ScriptableObject.CreateInstance<UniversalRendererData>();AssetDatabase.CreateAsset(renderer,"Assets/Settings/VelocityRenderer.asset");}var method=typeof(UniversalRenderPipelineAsset).GetMethod("Create",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic,null,new[]{typeof(ScriptableRendererData)},null);if(method==null)throw new InvalidOperationException("URP Create API not found");pipeline=(UniversalRenderPipelineAsset)method.Invoke(null,new object[]{renderer});AssetDatabase.CreateAsset(pipeline,"Assets/Settings/VelocityURP.asset");}GraphicsSettings.defaultRenderPipeline=pipeline;QualitySettings.renderPipeline=pipeline;}catch(Exception e){Debug.LogWarning("URP auto setup not available: "+e.Message+". Create a URP Asset with Universal Renderer and assign it in Graphics & Quality.");}}
+            AssetDatabase.SaveAssets();Debug.Log("Velocity Rush: scenes registered; project prepared. Open Practice or MainMenu and press Play.");}
+        static void CreateTemplate(string name,string shaderName){string path="Assets/Resources/Data/"+name+".mat";if(AssetDatabase.LoadAssetAtPath<Material>(path)!=null)return;var shader=Shader.Find(shaderName);if(shader==null)return;var m=new Material(shader);m.EnableKeyword("_EMISSION");m.SetColor("_EmissionColor",Color.black);AssetDatabase.CreateAsset(m,path);}
+        [MenuItem("Velocity Rush/Open Practice")]
+        public static void Practice(){EditorSceneManager.OpenScene("Assets/Scenes/Practice.unity");}
+        [MenuItem("Velocity Rush/Open Main Menu")]
+        public static void MainMenu(){EditorSceneManager.OpenScene("Assets/Scenes/MainMenu.unity");}
+        [MenuItem("Velocity Rush/Generate Vehicle Visual Prefabs")]
+        public static void Bake(){Directory.CreateDirectory("Assets/Prefabs/Vehicles");Directory.CreateDirectory("Assets/Art/GeneratedMaterials");AssetDatabase.Refresh();for(int i=0;i<GameData.Cars.Length;i++){var v=VehicleFactory.Create(i,0);try{foreach(var r in v.GetComponentsInChildren<Renderer>(true)){var m=r.sharedMaterial;if(m==null||AssetDatabase.Contains(m))continue;string path="Assets/Art/GeneratedMaterials/"+m.name.Replace('/','_')+".mat";var saved=AssetDatabase.LoadAssetAtPath<Material>(path);if(saved==null){saved=new Material(m);AssetDatabase.CreateAsset(saved,path);}r.sharedMaterial=saved;}PrefabUtility.SaveAsPrefabAsset(v.gameObject,"Assets/Prefabs/Vehicles/"+GameData.Cars[i].name.Replace(' ','_')+".prefab");}finally{UnityEngine.Object.DestroyImmediate(v.gameObject);}}AssetDatabase.SaveAssets();Debug.Log("Generated 3 editable visual-only car prefabs. Race uses runtime VehicleFactory.");}
+        [MenuItem("Velocity Rush/Build Android APK")]
+        public static void BuildAndroid(){Prepare();if(!BuildPipeline.IsBuildTargetSupported(BuildTargetGroup.Android,BuildTarget.Android)){if(Application.isBatchMode)throw new InvalidOperationException("Android Build Support is missing.");EditorUtility.DisplayDialog("Android module missing","Install Android Build Support, SDK/NDK and OpenJDK using Unity Hub.","OK");return;}if(EditorUserBuildSettings.activeBuildTarget!=BuildTarget.Android){if(Application.isBatchMode)throw new InvalidOperationException("Android is not the active build target.");EditorUtility.DisplayDialog("Switch platform first","Use File > Build Profiles > Android > Switch Platform; wait for import, then run this command again.","OK");return;}PlayerSettings.SetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Android,ScriptingImplementation.IL2CPP);PlayerSettings.Android.targetArchitectures=AndroidArchitecture.ARM64;PlayerSettings.Android.minSdkVersion=AndroidSdkVersions.AndroidApiLevel26;EditorUserBuildSettings.buildAppBundle=false;string output=Application.isBatchMode?"build/Android":"Builds/Android";Directory.CreateDirectory(output);PlayerSettings.Android.useCustomKeystore=false;var report=BuildPipeline.BuildPlayer(new BuildPlayerOptions{scenes=Array.ConvertAll(Scenes,s=>"Assets/Scenes/"+s+".unity"),locationPathName=Path.Combine(output,"VelocityRush-mobile-alpha.apk"),target=BuildTarget.Android,options=BuildOptions.None});Debug.Log("Android build result: "+report.summary.result+" / errors: "+report.summary.totalErrors);if(report.summary.result!=BuildResult.Succeeded)throw new Exception("Android build did not succeed; inspect Console.");}
+    }
+}
