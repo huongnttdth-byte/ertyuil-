@@ -1,0 +1,154 @@
+name: Build Velocity Rush APK (0.2.1)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: velocity-rush-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare Unity project from ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=VelocityRush_Alpha_0.2.1_GitHub_Android_Fix.zip
+          if [[ -f "$archive" ]]; then
+            unzip -tq "$archive"
+            mkdir -p UnityProject
+            unzip -oq "$archive" 'Assets/*' 'Packages/*' 'ProjectSettings/*' -d UnityProject
+          elif [[ -f Assets/Editor/VelocityCIBuild.cs && -f Packages/manifest.json ]]; then
+            mkdir -p UnityProject
+            cp -a Assets Packages ProjectSettings UnityProject/
+          else
+            echo '::error::Upload VelocityRush_Alpha_0.2.1_GitHub_Android_Fix.zip to the repository root.'
+            exit 1
+          fi
+          test -f UnityProject/Assets/Editor/VelocityCIBuild.cs
+          test -f UnityProject/Assets/Editor/VelocitySetup.cs
+          test -f UnityProject/Packages/manifest.json
+          test -f UnityProject/ProjectSettings/ProjectVersion.txt
+          mkdir -p UnityProject/ci-diagnostics
+          echo 'Project prepared' > UnityProject/ci-diagnostics/status.txt
+          cat UnityProject/ProjectSettings/ProjectVersion.txt
+          python -m json.tool UnityProject/Packages/manifest.json > /dev/null
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          df -h /
+          # Android SDK/JDK are supplied by the GameCI Docker image, not the host.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          df -h /
+
+      - name: Build native Android APK
+        id: unity
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          projectPath: UnityProject
+          unityVersion: 6000.0.38f1
+          targetPlatform: Android
+          buildName: VelocityRush-mobile-alpha
+          buildMethod: VelocityRush.Editor.VelocityCIBuild.Android
+          androidExportType: androidPackage
+          buildsPath: build
+          versioning: None
+          allowDirtyBuild: true
+          customParameters: -buildTarget Android -logFile /github/workspace/UnityProject/ci-diagnostics/editor.log
+
+      - name: Verify and normalize APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=build/Android/VelocityRush-mobile-alpha.apk
+          if [[ ! -s "$apk" ]]; then
+            mkdir -p build/Android
+            cp UnityProject/build/Android/VelocityRush-mobile-alpha.apk "$apk"
+          fi
+          test -s "$apk"
+          unzip -tq "$apk"
+          unzip -l "$apk" | grep -E 'AndroidManifest.xml|lib/arm64-v8a/libunity.so|lib/arm64-v8a/libil2cpp.so'
+          python - "$apk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = set(z.namelist())
+              for name in ('AndroidManifest.xml', 'lib/arm64-v8a/libunity.so', 'lib/arm64-v8a/libil2cpp.so'):
+                  assert name in names, f'Missing Android/Unity component: {name}'
+          PY
+          sha256sum "$apk" | tee build/Android/SHA256.txt
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VelocityRush-Android-APK
+          path: |
+            build/Android/VelocityRush-mobile-alpha.apk
+            build/Android/SHA256.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Collect sanitized build diagnostics
+        if: always()
+        shell: bash
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          BUILD_OUTCOME: ${{ steps.unity.outcome }}
+        run: |
+          mkdir -p ci-report
+          python - <<'PY'
+          import os, pathlib, re
+          d = pathlib.Path('UnityProject/ci-diagnostics')
+          secrets = [v for key in ('UNITY_LICENSE','UNITY_EMAIL','UNITY_PASSWORD','UNITY_SERIAL') for v in os.getenv(key,'').splitlines() if v.strip()]
+          sensitive = re.compile(r'licen[cs]|password|serial number|access.token|secret|authorization|machine.id|credential|unity_email|bearer|command line arguments|keystore', re.I)
+          errors = re.compile(r'error\s+CS\d+|\berror\b|\bexception\b|failed|failure|no space left|unsupported input|what went wrong|could not',re.I)
+          def redact(line):
+              if sensitive.search(line): return None
+              for v in secrets: line=line.replace(v,'[REDACTED]')
+              return line
+          result = ['GameCI outcome: ' + os.getenv('BUILD_OUTCOME','unknown')]
+          report = d/'unity-build-report.txt'
+          if report.exists():
+              result += ['', '=== Unity build report ===']
+              for line in report.read_text(errors='replace').splitlines():
+                  if (safe:=redact(line)) is not None: result.append(safe)
+          log=d/'editor.log'
+          if log.exists():
+              result += ['', '=== Unity errors (filtered) ===']
+              lines=[]
+              with log.open(errors='replace') as f:
+                  for n,line in enumerate(f,1):
+                      if errors.search(line) and (safe:=redact(line.rstrip())) is not None:
+                          lines.append(f'{n}: {safe}')
+              result += lines[-300:] or ['No matching error lines.']
+          else:
+              result += ['', 'Editor logfile not available. Download the GitHub Actions log archive for compiler/activation errors.']
+          pathlib.Path('ci-report/BUILD_DIAGNOSTICS.txt').write_text('\n'.join(result)+'\n')
+          print('\n'.join(result[-30:]))
+          PY
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VelocityRush-Build-Diagnostics
+          path: ci-report/BUILD_DIAGNOSTICS.txt
+          if-no-files-found: warn
+          retention-days: 7
