@@ -1,7 +1,0 @@
-Alpha 0.2.0 – Static verification only
-C# files: 20; all have .meta files.
-JSON syntax: package manifest and all asmdefs parse.
-Touch button coordinate math: 30 combinations (5 safe-area dimensions, 2 layouts, 3 scales) checked; six buttons within bounds, no mutual overlap. This is a Python geometric check, not a Unity rendering test.
-5 new NUnit test cases authored; total 10; not executed.
-Input System pointer mode explicitly set to multi-touch; API checked against Unity Input System documentation.
-Unity Editor and platform SDKs not available. C# compilation, Unity scene execution, touch hardware, APK and IPA NOT verified.
