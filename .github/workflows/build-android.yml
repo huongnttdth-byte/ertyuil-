@@ -120,7 +120,7 @@ jobs:
                   assert name in names, f'Missing Android/Unity component: {name}'
           PY
 
-          sha256sum "$apk" | tee build/Android/SHA256.txt
+                     sudo chown -R "$(id -u):$(id -g)" build/Android           sha256sum "$apk" | tee build/Android/SHA256.txt "$apk" | tee build/Android/SHA256.txt
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
